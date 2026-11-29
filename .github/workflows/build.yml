@@ -1,0 +1,58 @@
+name: Gerar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Encontrar e extrair o zip mais recente
+        id: projeto
+        shell: bash
+        run: |
+          zip=""
+          newest=0
+          while IFS= read -r -d '' file; do
+            date=$(git log -1 --format=%ct -- ":(literal)$file")
+            if [ "$date" -gt "$newest" ]; then
+              newest=$date
+              zip=$file
+            fi
+          done < <(git ls-files -z -- ':(icase)*.zip')
+          if [ -z "$zip" ]; then
+            echo "::error::Nenhum zip encontrado no repositório"
+            exit 1
+          fi
+          echo "Usando: $zip"
+          dest="$RUNNER_TEMP/projeto"
+          unzip -q "./$zip" -d "$dest"
+          settings=$(find "$dest" \( -name settings.gradle.kts -o -name settings.gradle \) -not -path '*/__MACOSX/*' | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$settings" ]; then
+            echo "::error::O zip não contém um projeto Android com Gradle"
+            exit 1
+          fi
+          echo "dir=$(dirname "$settings")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compilar
+        env:
+          PROJETO: ${{ steps.projeto.outputs.dir }}
+        run: gradle -p "$PROJETO" assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: ${{ steps.projeto.outputs.dir }}/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
